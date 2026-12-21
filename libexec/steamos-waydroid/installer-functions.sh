@@ -1,6 +1,52 @@
 #!/bin/bash
 
 # define functions here
+# These mode variables are consumed by the sourcing installer.
+# shellcheck disable=SC2034
+select_existing_android_profile() {
+	local main_image test_image choice
+
+	# Explicit Android replacement and test installation keep their own flows.
+	if [ "$TEST_INSTALL_MODE" = true ] || [ "$REINSTALL_ANDROID_MODE" = true ]; then
+		return 0
+	fi
+	main_image=$WAYDROID_IMAGE
+	if [ -e "$main_image" ] || [ -L "$main_image" ]; then
+		return 0
+	fi
+	# Resolve in a subshell so probing does not change the selected profile.
+	test_image=$(resolve_waydroid_profile test && printf '%s' "$WAYDROID_IMAGE") || return 1
+	if [ ! -f "$test_image" ] || [ -L "$test_image" ]; then
+		return 0
+	fi
+	if ! choice=$(zenity --list --radiolist \
+		--title "SteamOS Waydroid Installer" \
+		--text "A Waydroid Test image was found, but the standard image is missing. Choose how to continue." \
+		--column "Select" --column "Action" --width 600 --height 250 \
+		TRUE "Stay with test image only" \
+		FALSE "Install/fix standard image"); then
+		echo Android image selection cancelled. >&2
+		return 1
+	fi
+	case "$choice" in
+	"Stay with test image only")
+		resolve_waydroid_profile test || return 1
+		export XDG_DATA_HOME=$WAYDROID_XDG_DATA_HOME
+		ANDROID_HOME=${WAYDROID_IMAGE%/*}
+		REPAIR_MODE=true
+		AUTO_REPAIR_MODE=true
+		;;
+	"Install/fix standard image")
+		# A missing standard image needs installation even when --repair was used.
+		REPAIR_MODE=false
+		;;
+	*)
+		echo No Android image action selected. >&2
+		return 1
+		;;
+	esac
+}
+
 restore_decky_loader() {
 	if [ "${DECKY_LOADER_STOPPED:-false}" = true ]; then
 		echo Re-enabling the Decky Loader plugin service.
