@@ -127,7 +127,7 @@ PY
 
 grep -Fq -- '--install-test' "$REPO_ROOT/steamos-waydroid-installer.sh" ||
 	fail 'installer does not expose the test action'
-grep -Fq -- '--artwork-dir "$WORKING_DIR/extras/icons/waydroid-test"' \
+grep -Fq -- '--artwork-dir "$WORKING_DIR/extras/icons"' \
 	"$REPO_ROOT/steamos-waydroid-installer.sh" ||
 	fail 'test shortcut does not select supplied test artwork'
 grep -Fq 'export XDG_DATA_HOME=$WAYDROID_XDG_DATA_HOME' \

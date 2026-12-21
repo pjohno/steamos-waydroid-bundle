@@ -372,150 +372,18 @@ prompt_return_to_gaming_mode() {
 	fi
 }
 
-# Return success only when no matching shortcut exists. Existing entries are
-# deliberately left to Steam and are never modified or deleted here.
-shortcut_should_be_created() {
-	shortcut_target=$1
-	shortcut_label=$2
-	SHORTCUT_MATCH_COUNT=$(/usr/bin/python3 "$WORKING_DIR/extras/icon.py" count "$shortcut_target")
-	shortcut_status=$?
-	if [ "$shortcut_status" -ne 0 ] || ! [[ "$SHORTCUT_MATCH_COUNT" =~ ^[0-9]+$ ]]; then
-		echo "Warning: Steam shortcuts could not be inspected; $shortcut_label will not be changed." >&2
-		return 1
-	fi
-	if [ "$SHORTCUT_MATCH_COUNT" -eq 0 ]; then
-		return 0
-	fi
-
-	echo "$SHORTCUT_MATCH_COUNT matching $shortcut_label shortcut(s) already exist; leaving them unchanged."
-	return 1
-}
-
-wait_for_new_shortcut() {
-	shortcut_target=$1
-	previous_count=$2
-	shortcut_wait_attempt=0
-	while [ "$shortcut_wait_attempt" -lt 45 ]; do
-		current_count=$(/usr/bin/python3 "$WORKING_DIR/extras/icon.py" count "$shortcut_target" 2>/dev/null) ||
-			current_count=""
-		if [[ "$current_count" =~ ^[0-9]+$ ]] && [ "$current_count" -gt "$previous_count" ]; then
-			return 0
-		fi
-		sleep 1
-		shortcut_wait_attempt=$((shortcut_wait_attempt + 1))
-	done
-	return 1
-}
-
+# Steam must be closed before writing the selected account's shortcuts/artwork.
 ensure_game_mode_shortcuts() {
-	local main_image selected_profile test_image test_launcher
-
 	echo "Checking Game Mode shortcuts..."
-	logged_in_user=$(whoami)
-	logged_in_home=$(eval echo "~$logged_in_user")
-	launcher_script="${logged_in_home}/Android_Waydroid/Android_Waydroid_Cage.sh"
-	if [ -d "${logged_in_home}/Android_Waydroid" ]; then
-		mkdir -p "${logged_in_home}/Android_Waydroid/icons"
-		cp "$WORKING_DIR/extras/icon.py" \
-			"${logged_in_home}/Android_Waydroid/steam-shortcuts.py"
-		cp -a "$WORKING_DIR/extras/icons/." \
-			"${logged_in_home}/Android_Waydroid/icons/"
+	if [ -d "$HOME/Android_Waydroid" ]; then
+		mkdir -p "$HOME/Android_Waydroid/icons"
+		cp "$WORKING_DIR/extras/icon.py" "$HOME/Android_Waydroid/steam-shortcuts.py"
+		cp -a "$WORKING_DIR/extras/icons/." "$HOME/Android_Waydroid/icons/"
 	fi
-	selected_profile=$WAYDROID_PROFILE
-	resolve_waydroid_profile main || return 1
-	main_image=$WAYDROID_IMAGE
-	resolve_waydroid_profile test || return 1
-	test_image=$WAYDROID_IMAGE
-	resolve_waydroid_profile "$selected_profile" || return 1
-	test_launcher="${logged_in_home}/Android_Waydroid/Android_Waydroid_Test_Cage.sh"
-
-	if [ -f "$main_image" ] && shortcut_should_be_created waydroid Waydroid; then
-		if [ ! -f "$launcher_script" ]; then
-			echo "Error: Launcher script '$launcher_script' not found." >&2
-		else
-			chmod +x "$launcher_script"
-			TMP_DESKTOP="/tmp/waydroid-temp.desktop"
-			cat >"$TMP_DESKTOP" <<EOF
-[Desktop Entry]
-Name=Waydroid
-Exec=${launcher_script}
-Path=${logged_in_home}/Android_Waydroid
-Type=Application
-Terminal=false
-Icon=${logged_in_home}/Android_Waydroid/icons/waydroid/icon.png
-EOF
-			chmod +x "$TMP_DESKTOP"
-			if steamos-add-to-steam "$TMP_DESKTOP"; then
-				if wait_for_new_shortcut waydroid "$SHORTCUT_MATCH_COUNT"; then
-					shortcut_reconcile_args=(
-						reconcile waydroid
-						--artwork-dir "$WORKING_DIR/extras/icons/waydroid"
-					)
-					shortcut_reconcile_args+=(--keep-duplicates)
-					/usr/bin/python3 "$WORKING_DIR/extras/icon.py" "${shortcut_reconcile_args[@]}" ||
-						echo "Warning: Waydroid artwork could not be installed." >&2
-				else
-					echo "Warning: Steam did not create the Waydroid shortcut within 45 seconds." >&2
-				fi
-			else
-				echo "Warning: Waydroid shortcut could not be created." >&2
-			fi
-			rm -f "$TMP_DESKTOP"
-		fi
-	fi
-
-	if [ -f "$test_image" ] && shortcut_should_be_created waydroid-test "Waydroid Test"; then
-		if [ ! -f "$test_launcher" ]; then
-			echo "Error: Test launcher script '$test_launcher' not found." >&2
-		else
-			chmod +x "$test_launcher"
-			TMP_TEST_DESKTOP="/tmp/waydroid-test-temp.desktop"
-			cat >"$TMP_TEST_DESKTOP" <<EOF
-[Desktop Entry]
-Name=Waydroid Test
-Exec=${test_launcher}
-Path=${logged_in_home}/Android_Waydroid
-Type=Application
-Terminal=false
-Icon=${logged_in_home}/Android_Waydroid/icons/waydroid-test/icon.png
-EOF
-			chmod +x "$TMP_TEST_DESKTOP"
-			if steamos-add-to-steam "$TMP_TEST_DESKTOP"; then
-				if wait_for_new_shortcut waydroid-test "$SHORTCUT_MATCH_COUNT"; then
-					shortcut_reconcile_args=(
-						reconcile waydroid-test
-						--artwork-dir "$WORKING_DIR/extras/icons/waydroid-test"
-					)
-					shortcut_reconcile_args+=(--keep-duplicates)
-					/usr/bin/python3 "$WORKING_DIR/extras/icon.py" "${shortcut_reconcile_args[@]}" ||
-						echo "Warning: Waydroid Test artwork could not be installed." >&2
-				else
-					echo "Warning: Steam did not create the Waydroid Test shortcut within 45 seconds." >&2
-				fi
-			else
-				echo "Warning: Waydroid Test shortcut could not be created." >&2
-			fi
-			rm -f "$TMP_TEST_DESKTOP"
-		fi
-	fi
-
-	if shortcut_should_be_created nested-desktop "Nested Desktop"; then
-		if steamos-add-to-steam /usr/bin/steamos-nested-desktop &>/dev/null; then
-			if wait_for_new_shortcut nested-desktop "$SHORTCUT_MATCH_COUNT"; then
-				shortcut_reconcile_args=(
-					reconcile nested-desktop
-					--artwork-dir "$WORKING_DIR/extras/icons/nested-desktop"
-				)
-				shortcut_reconcile_args+=(--keep-duplicates)
-				/usr/bin/python3 "$WORKING_DIR/extras/icon.py" "${shortcut_reconcile_args[@]}" ||
-					echo "Warning: Nested Desktop artwork could not be installed." >&2
-			else
-				echo "Warning: Steam did not create the Nested Desktop shortcut within 45 seconds." >&2
-			fi
-		else
-			echo "Warning: Nested Desktop shortcut could not be created." >&2
-		fi
-	fi
+	/usr/bin/python3 "$WORKING_DIR/extras/icon.py" setup-offline \
+		--artwork-dir "$WORKING_DIR/extras/icons" ||
+		echo "Warning: Game Mode shortcut and icon setup was skipped or incomplete." >&2
+	return 0
 }
 
 # The bundle is present and verified; only now request sudo and stop Decky.

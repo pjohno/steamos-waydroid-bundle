@@ -76,5 +76,6 @@ jobs:
           tests/test-waydroid-profiles.sh
           tests/test-test-environment.sh
           bash tests/test-installer-image-selection.sh
+          python3 tests/test-steam-accounts.py
           tests/test-remove-test-environment.sh
           tests/test-android-image-sources.sh

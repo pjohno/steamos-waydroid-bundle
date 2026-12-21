@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import zlib
@@ -126,13 +127,81 @@ def most_recent_steam_id(home):
     return None
 
 
+def steam_roots(home):
+    roots = []
+    for root in (home / ".steam/root", home / ".local/share/Steam"):
+        if root.is_dir() and root.resolve() not in roots:
+            roots.append(root.resolve())
+    return roots
+
+
+def steam_accounts(home):
+    accounts = {}
+    for root in steam_roots(home):
+        login = root / "config/loginusers.vdf"
+        if login.is_file():
+            content = login.read_text(encoding="utf-8", errors="replace")
+            for steam_id, block in re.findall(r'"(\d{17})"\s*\{([^}]+)}', content):
+                account_id = str(int(steam_id) - 76561197960265728)
+                if not 0 < int(account_id) < 2**32:
+                    continue
+                name = re.search(r'"PersonaName"\s+"((?:\\.|[^"\\])*)"', block)
+                if name is None:
+                    name = re.search(r'"AccountName"\s+"((?:\\.|[^"\\])*)"', block)
+                label = " ".join(name.group(1).split()) if name else account_id
+                accounts.setdefault(account_id, label)
+        for directory in (root / "userdata").glob("*"):
+            if directory.is_dir() and directory.name.isdecimal() and 0 < int(directory.name) < 2**32:
+                accounts.setdefault(directory.name, directory.name)
+    return accounts
+
+
+def account_shortcuts_path(home, account_id):
+    if not re.fullmatch(r"[0-9]+", account_id) or not 0 < int(account_id) < 2**32:
+        raise ValueError("invalid Steam account ID")
+    roots = steam_roots(home)
+    candidates = [root / "userdata" / account_id / "config/shortcuts.vdf" for root in roots]
+    for path in candidates:
+        if path.is_file():
+            return path
+    for path in candidates:
+        if path.parent.parent.is_dir():
+            return path
+    if not candidates:
+        raise ValueError("Steam installation directory not found")
+    return candidates[0]
+
+
+def select_steam_account(home):
+    accounts = steam_accounts(home)
+    if not accounts:
+        raise ValueError("No Steam accounts found; sign into Steam before creating shortcuts")
+    if len(accounts) == 1:
+        return next(iter(accounts))
+    recent = str(most_recent_steam_id(home))
+    rows = []
+    for account_id, name in accounts.items():
+        rows.extend(("TRUE" if account_id == recent else "FALSE", account_id, name))
+    result = subprocess.run([
+        "zenity", "--list", "--radiolist", "--title", "Steam shortcut account",
+        "--text", "Choose the Steam account for Waydroid shortcuts. The last-used account is preselected.",
+        "--column", "Select", "--column", "Account ID", "--column", "Steam name",
+        "--print-column", "2", "--width", "650", "--height", "350", *rows,
+    ], capture_output=True, text=True, check=False)
+    account_id = result.stdout.strip()
+    if result.returncode != 0 or account_id not in accounts:
+        raise ValueError("Steam account selection cancelled")
+    return account_id
+
+
 def shortcuts_path(home):
     steam_id3 = most_recent_steam_id(home)
     if steam_id3 is not None:
-        return home / f".steam/root/userdata/{steam_id3}/config/shortcuts.vdf"
+        return account_shortcuts_path(home, str(steam_id3))
 
     # Fallback for a Deck with a usable shortcuts file but stale login metadata.
-    candidates = list((home / ".steam/root/userdata").glob("*/config/shortcuts.vdf"))
+    candidates = [path for root in steam_roots(home)
+                  for path in (root / "userdata").glob("*/config/shortcuts.vdf")]
     if candidates:
         return max(candidates, key=lambda path: path.stat().st_mtime)
     return None
@@ -193,25 +262,33 @@ def describe_shortcuts(path, target):
     return 0 if matches else 1
 
 
-def write_shortcuts(path, data, shortcuts):
+def write_shortcuts(path, data, shortcuts, require_steam_stopped=False):
     compacted = {str(index): shortcut for index, shortcut in enumerate(shortcuts)}
     if "shortcuts" in data:
         data["shortcuts"] = compacted
     else:
         data = compacted
 
+    path.parent.mkdir(parents=True, exist_ok=True)
     backup = path.with_suffix(path.suffix + ".waydroid-backup")
-    if not backup.exists():
+    if path.exists() and not backup.exists():
         shutil.copy2(path, backup)
-    mode = path.stat().st_mode
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as fp:
-        temporary = Path(fp.name)
-        write_binary_vdf(fp, data)
-        fp.write(b"\x08")
-        fp.flush()
-        os.fsync(fp.fileno())
-    temporary.chmod(mode)
-    temporary.replace(path)
+    mode = path.stat().st_mode if path.exists() else 0o600
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as fp:
+            temporary = Path(fp.name)
+            write_binary_vdf(fp, data)
+            fp.write(b"\x08")
+            fp.flush()
+            os.fsync(fp.fileno())
+        temporary.chmod(mode)
+        if require_steam_stopped:
+            ensure_steam_stopped()
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def shortcut_app_id(shortcut):
@@ -330,6 +407,103 @@ def reconcile(home, path, target, artwork_dir=None, artwork=None, icon=None,
     return 0
 
 
+def steam_running():
+    result = subprocess.run(
+        ["pgrep", "-u", str(os.getuid()), "-x", "steam|steamwebhelper"],
+        stdout=subprocess.DEVNULL, check=False)
+    if result.returncode not in (0, 1):
+        raise ValueError("Could not check whether Steam is running")
+    return result.returncode == 0
+
+
+def ensure_steam_stopped():
+    if steam_running():
+        raise ValueError("Steam is running; shortcut and icon setup stopped. Exit Steam and run the installer again.")
+
+
+def install_offline_shortcuts(home, path, artwork_dir):
+    ensure_steam_stopped()
+    if path.is_file():
+        data, entries = load_shortcuts(path)
+    else:
+        data, entries = {"shortcuts": {}}, {}
+    shortcuts = list(entries.values())
+    backup = path.with_suffix(path.suffix + ".waydroid-backup")
+    if path.is_file() and not backup.exists():
+        ensure_steam_stopped()
+        shutil.copy2(path, backup)
+    targets = [("nested-desktop", Path("/usr/bin/steamos-nested-desktop"))]
+    for target, directory, launcher in (
+        ("waydroid", home / "Android_Waydroid", "Android_Waydroid_Cage.sh"),
+        ("waydroid-test", home / "Android_Waydroid/test", "Android_Waydroid_Test_Cage.sh"),
+    ):
+        if (directory / "waydroid.img").is_file():
+            targets.append((target, home / "Android_Waydroid" / launcher))
+    for target, executable in targets:
+        ensure_steam_stopped()
+        assets = find_artwork_assets(artwork_dir / target)
+        if not assets:
+            raise ValueError(f"No artwork found for {target}")
+        matches = [entry for entry in shortcuts if isinstance(entry, dict) and is_target(entry, target)]
+        if not matches:
+            if not executable.is_file():
+                raise ValueError(f"Launcher not found: {executable}")
+            entry = {
+                "AppName": TARGETS[target]["name"], "Exe": f'"{executable}"',
+                "StartDir": f'"{executable.parent}"', "icon": "", "ShortcutPath": "",
+                "LaunchOptions": "", "IsHidden": 0, "AllowDesktopConfig": 1,
+                "AllowOverlay": 1, "OpenVR": 0, "Devkit": 0, "DevkitGameID": "",
+                "DevkitOverrideAppID": 0, "LastPlayTime": 0, "tags": {},
+            }
+            app_id = shortcut_app_id(entry)
+            entry["appid"] = app_id - 2**32 if app_id >= 2**31 else app_id
+            matches = [entry]
+            shortcuts.append(entry)
+        for entry in matches:
+            ensure_steam_stopped()
+            installed = install_artwork(path, entry, assets)
+            if "icon" in installed:
+                icon_key = next((key for key in entry if key.casefold() == "icon"), "icon")
+                entry[icon_key] = str(installed["icon"])
+        print(f"Prepared {len(matches)} {target} shortcut(s); existing entries retained.")
+    write_shortcuts(path, data, shortcuts, require_steam_stopped=True)
+
+
+def setup_offline_shortcuts(home, artwork_dir):
+    account_id = select_steam_account(home)
+    path = account_shortcuts_path(home, account_id)
+    print(f"Steam account: {account_id}; shortcuts file: {path}")
+    prompt = subprocess.run([
+        "zenity", "--question", "--title", "Exit Steam to set up shortcuts",
+        "--text", "Fully exit Steam using Steam → Exit, then click Continue. "
+        "If Steam is still running, shortcuts and icons will be skipped. "
+        "You can use the touchscreen for the remaining prompts; no keyboard input is needed.",
+        "--ok-label", "Continue", "--cancel-label", "Skip shortcuts", "--width", "650",
+    ], check=False)
+    if prompt.returncode != 0:
+        print("Shortcut and icon setup skipped at the user's request.")
+        return 0
+    try:
+        if steam_running():
+            raise ValueError("Steam is still running. No shortcuts or icons were installed.")
+        install_offline_shortcuts(home, path, artwork_dir)
+    except (OSError, ValueError, EOFError, struct.error) as error:
+        print(f"Shortcut setup stopped: {error}", file=sys.stderr)
+        subprocess.run([
+            "zenity", "--warning", "--title", "Shortcut and icon setup incomplete",
+            "--no-markup", "--text", f"{error}\n\n"
+            "Fully exit Steam and run the installer again to retry. Installation or repair will continue.",
+            "--width", "650",
+        ], check=False)
+        return 1
+    subprocess.run([
+        "zenity", "--info", "--title", "Steam shortcuts ready",
+        "--text", "Shortcuts and icons are ready for the selected account. "
+        "They will appear when Steam starts again.", "--width", "550",
+    ], check=False)
+    return 0
+
+
 def remove_target(path, target):
     if path is None or not path.is_file():
         print("No shortcuts.vdf found; nothing to remove.")
@@ -351,7 +525,7 @@ def remove_target(path, target):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("has", "count", "describe", "reconcile", "remove"), nargs="?",
+    parser.add_argument("action", choices=("has", "count", "describe", "reconcile", "remove", "select-account", "setup-offline"), nargs="?",
                         default="reconcile")
     parser.add_argument("target", choices=tuple(TARGETS), nargs="?", default="waydroid")
     parser.add_argument("--artwork-dir", type=Path)
@@ -359,10 +533,22 @@ def main():
     parser.add_argument("--icon", type=Path)
     parser.add_argument("--keep-duplicates", action="store_true")
     parser.add_argument("--home", type=Path, default=Path.home(), help=argparse.SUPPRESS)
+    parser.add_argument("--account-id", help="Steam account ID for shortcut operations")
     args = parser.parse_args()
 
     try:
-        path = shortcuts_path(args.home)
+        if args.action == "setup-offline":
+            if args.artwork_dir is None:
+                raise ValueError("setup-offline requires --artwork-dir")
+            return setup_offline_shortcuts(args.home, args.artwork_dir)
+        if args.action == "select-account":
+            account_id = select_steam_account(args.home)
+            print(f"Steam shortcuts file: {account_shortcuts_path(args.home, account_id)}",
+                  file=sys.stderr)
+            print(account_id)
+            return 0
+        path = (account_shortcuts_path(args.home, args.account_id)
+                if args.account_id else shortcuts_path(args.home))
         if args.action == "has":
             return 0 if matching_shortcuts(path, args.target) else 1
         if args.action == "count":

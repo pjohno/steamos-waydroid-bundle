@@ -156,7 +156,7 @@ Waydroid Toolbox.
 
 When installation finishes, the script can create the appropriate Steam
 shortcut and offer to return to Gaming Mode. Existing matching shortcuts and
-their artwork are preserved.
+their settings are preserved, and bundled artwork is refreshed.
 
 ## Existing installations and repair
 
@@ -314,6 +314,22 @@ The Android image is obtained from a selected SourceForge mirror. Cancel with
 Ctrl-C and retry if the chosen mirror is stalled.
 
 ### A shortcut was not recreated
+
+When multiple Steam accounts are present, the installer asks which account
+should receive shortcuts. The last-used account is preselected as a suggestion.
+With one account, selection is automatic and goes straight to the shutdown
+prompt. Fully exit Steam using **Steam → Exit**, then select **Continue**.
+The installer never stops Steam automatically. If Steam is still running,
+shortcut and icon setup is skipped with a popup and installation or repair
+continues. All subsequent installer prompts use graphical dialogs, so no
+keyboard input is needed after Steam exits.
+
+With Steam closed, the installer backs up the selected account's existing
+`shortcuts.vdf`, creates missing shortcuts, refreshes bundled artwork on
+matching entries, and saves the shortcut file atomically. It prints the selected
+account and file path for diagnostics. Cancelling account selection or choosing
+**Skip shortcuts** leaves the shortcuts unchanged. Changes appear the next time
+Steam starts. The former 45-second wait for Steam to save shortcuts is removed.
 
 The installer deliberately preserves an existing matching Steam shortcut. To
 replace it, delete that shortcut through Steam and run the installer again.
