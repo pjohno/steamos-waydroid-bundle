@@ -137,6 +137,8 @@ elif [ "$CONFIGURE_ARTIFACTS" = true ]; then
 	exit 0
 fi
 
+select_existing_android_profile || exit 1
+
 # Test installation is deliberately independent from main repair/reinstall
 # detection. Existing test state is never archived or replaced in stage 2.
 if [ "$TEST_INSTALL_MODE" = true ]; then
